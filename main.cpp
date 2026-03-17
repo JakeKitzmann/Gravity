@@ -3,10 +3,10 @@
 #include <iostream>
 #include <fstream>
 #include <sstream>
-
 #include <vector>
 #include <cstdlib>
 #include <ctime>
+#include <cmath>
 
 std::string readFile(const char* path)
 {
@@ -42,12 +42,60 @@ struct Body {
     float mass;
 };
 
+// Add this to AppState
+struct AppState {
+    std::vector<Body>* bodies;
+    std::vector<float>* vertices;
+    GLuint VBO;
+    bool mousePressed = false;
+    double mouseX = 0, mouseY = 0;
+};
+
+// Mouse button callback
+void mouse_button_callback(GLFWwindow* window, int button, int action, int mods)
+{
+    AppState* state = (AppState*)glfwGetWindowUserPointer(window);
+    if(button == GLFW_MOUSE_BUTTON_LEFT)
+    {
+        state->mousePressed = (action == GLFW_PRESS || action == GLFW_REPEAT);
+    }
+}
+
+// Mouse position callback
+void cursor_position_callback(GLFWwindow* window, double xpos, double ypos)
+{
+    AppState* state = (AppState*)glfwGetWindowUserPointer(window);
+    state->mouseX = xpos;
+    state->mouseY = ypos;
+}
+
+// Call this inside the main loop to spawn particles
+void spawnParticle(AppState& state, GLFWwindow* window)
+{
+    if(!state.mousePressed) return;
+
+    int width, height;
+    glfwGetWindowSize(window, &width, &height);
+
+    float nx = (state.mouseX / width) * 2.0f - 1.0f;
+    float ny = 1.0f - (state.mouseY / height) * 2.0f; // flip Y
+
+    Body b;
+    b.x = nx;
+    b.y = ny;
+    b.vx = 0;
+    b.vy = 0;
+    b.mass = 1.0f;
+
+    state.bodies->push_back(b);
+    state.vertices->resize(state.bodies->size() * 3);
+}
+
 int main()
 {
-
     std::srand(std::time(nullptr));
 
-    const int N = 5;
+    const int N = 15;
     std::vector<Body> bodies(N);
 
     for(auto &b : bodies)
@@ -60,6 +108,7 @@ int main()
 
         b.mass = 1.0f;
     }
+
 
     if (!glfwInit())
         return -1;
@@ -91,7 +140,6 @@ int main()
     GLuint fragmentShader = compileShader(GL_FRAGMENT_SHADER, fCode.c_str());
 
     GLuint shaderProgram = glCreateProgram();
-
     glAttachShader(shaderProgram, vertexShader);
     glAttachShader(shaderProgram, fragmentShader);
     glLinkProgram(shaderProgram);
@@ -99,10 +147,9 @@ int main()
     glDeleteShader(vertexShader);
     glDeleteShader(fragmentShader);
 
-    std::vector<float> vertices(2*N);
+    std::vector<float> vertices(3*N);
 
     GLuint VAO, VBO;
-
     glGenVertexArrays(1, &VAO);
     glGenBuffers(1, &VBO);
 
@@ -111,68 +158,95 @@ int main()
     glBindBuffer(GL_ARRAY_BUFFER, VBO);
     glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(float), nullptr, GL_DYNAMIC_DRAW);
 
-    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2*sizeof(float), (void*)0);
+    // position
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 3*sizeof(float), (void*)0);
     glEnableVertexAttribArray(0);
 
+    // speed
+    glVertexAttribPointer(1, 1, GL_FLOAT, GL_FALSE, 3*sizeof(float), (void*)(2*sizeof(float)));
+    glEnableVertexAttribArray(1);
 
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    while (!glfwWindowShouldClose(window))
+    AppState state;
+state.bodies = &bodies;
+state.vertices = &vertices;
+state.VBO = VBO;
+
+glfwSetWindowUserPointer(window, &state);
+glfwSetMouseButtonCallback(window, mouse_button_callback);
+glfwSetCursorPosCallback(window, cursor_position_callback);
+
+while (!glfwWindowShouldClose(window))
+{
+    // Spawn particles if mouse is held down
+    spawnParticle(state, window);
+
+    // Physics and vertex updates
+    const float G = 0.005f;
+    const float dt = 0.001f;
+
+    const float maxSpeed = 1.0f;
+
+    for(size_t i = 0; i < state.bodies->size(); i++)
     {
-        const float G = 0.0005f;
-        const float dt = 0.01f;
-
-        for(int i = 0; i < N; i++)
+        float ax = 0.0f, ay = 0.0f;
+        for(size_t j = 0; j < state.bodies->size(); j++)
         {
-            float ax = 0.0f;
-            float ay = 0.0f;
-
-            for(int j = 0; j < N; j++)
-            {
-                if(i == j) continue;
-
-                float dx = bodies[j].x - bodies[i].x;
-                float dy = bodies[j].y - bodies[i].y;
-
-                float dist2 = dx*dx + dy*dy + 0.0001f;
-                float invDist = 1.0f / sqrt(dist2);
-                float invDist3 = invDist * invDist * invDist;
-
-                float force = G * bodies[j].mass * invDist3;
-
-                ax += dx * force;
-                ay += dy * force;
-            }
-
-            bodies[i].vx += ax * dt;
-            bodies[i].vy += ay * dt;
+            if(i == j) continue;
+            float dx = (*state.bodies)[j].x - (*state.bodies)[i].x;
+            float dy = (*state.bodies)[j].y - (*state.bodies)[i].y;
+            float dist2 = dx*dx + dy*dy + 0.001f;
+            float invDist = 1.0f / sqrt(dist2);
+            float invDist3 = invDist * invDist * invDist;
+            float force = G * (*state.bodies)[j].mass * invDist3;
+            ax += dx * force;
+            ay += dy * force;
         }
 
-        for(int i = 0; i < N; i++)
+        (*state.bodies)[i].vx += ax * dt;
+        (*state.bodies)[i].vy += ay * dt;
+
+        // Damping
+        (*state.bodies)[i].vx *= 0.999f;
+        (*state.bodies)[i].vy *= 0.999f;
+
+        // Clamp velocity
+        float speed = sqrt((*state.bodies)[i].vx * (*state.bodies)[i].vx +
+                           (*state.bodies)[i].vy * (*state.bodies)[i].vy);
+        if(speed > maxSpeed)
         {
-            bodies[i].x += bodies[i].vx * dt;
-            bodies[i].y += bodies[i].vy * dt;
+            float scale = maxSpeed / speed;
+            (*state.bodies)[i].vx *= scale;
+            (*state.bodies)[i].vy *= scale;
         }
 
-        for(int i=0;i<N;i++)
-        {
-            vertices[2*i] = bodies[i].x;
-            vertices[2*i+1] = bodies[i].y;
-        }
-
-        glBindBuffer(GL_ARRAY_BUFFER, VBO);
-        glBufferSubData(GL_ARRAY_BUFFER, 0, vertices.size()*sizeof(float), vertices.data());
-
-        glClearColor(0.1f, 0.1f, 0.15f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT);
-
-        glUseProgram(shaderProgram);
-
-        glBindVertexArray(VAO);
-        glDrawArrays(GL_POINTS, 0, N);
-
-        glfwSwapBuffers(window);
-        glfwPollEvents();
+        (*state.bodies)[i].x += (*state.bodies)[i].vx * dt;
+        (*state.bodies)[i].y += (*state.bodies)[i].vy * dt;
     }
+
+    // Update GPU vertices
+    for(size_t i=0;i<state.bodies->size();i++)
+    {
+        float vx = (*state.bodies)[i].vx;
+        float vy = (*state.bodies)[i].vy;
+        float speed = sqrt(vx*vx + vy*vy);
+        (*state.vertices)[3*i]     = (*state.bodies)[i].x;
+        (*state.vertices)[3*i + 1] = (*state.bodies)[i].y;
+        (*state.vertices)[3*i + 2] = speed;
+    }
+
+    glBindBuffer(GL_ARRAY_BUFFER, VBO);
+    glBufferData(GL_ARRAY_BUFFER, state.vertices->size() * sizeof(float), state.vertices->data(), GL_DYNAMIC_DRAW);
+
+    glUseProgram(shaderProgram);
+    glBindVertexArray(VAO);
+    glDrawArrays(GL_POINTS, 0, state.bodies->size());
+
+    glfwSwapBuffers(window);
+    glfwPollEvents();
+}
 
     glfwTerminate();
 }
